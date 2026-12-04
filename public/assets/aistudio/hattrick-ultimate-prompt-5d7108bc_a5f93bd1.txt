@@ -1,0 +1,265 @@
+BUILD PROMPT ADD-ON: HAttrick v5 - "Your Team", "Ultimate" and the Player Market
+======================================================
+This is an ADD-ON to the existing HAttrick app (single index.html, Firebase Realtime Database + Auth, players hardcoded in PLAYERS / EXTRA_PLAYERS / MANAGERS). It adds two screens and a market. It does NOT rebuild the app and does NOT change the auction rooms, the shop, the leaderboard, the owner panel, the entry flow or any existing screen.
+
+0) HOW TO APPLY THIS FILE (do this exactly)
+1. Open the HAttrick app in Google AI Studio.
+2. Attach this file with the + button in the chat box.
+3. Send exactly one message: "اقرأ الملف المرفق ونفّذ كل التعديلات على نفس index.html. ممنوع تعمل مشروع جديد أو تغيّر الشاشات الموجودة."
+4. When the build finishes, publish, then do the ONE Firebase step in section 9 (paste the new rules block and press Publish) BEFORE opening the new screens.
+5. Make sure the four PWA files of section 10 exist at the repo root, then run the checks in section 12.
+
+1) HARD RULES FOR THIS BUILD
+- ONE file. Keep index.html single-file. No new libraries, no bundler, no server, no Cloud Functions, no new auth methods.
+- Do not restructure the project. Do not rename existing Firebase nodes. Do not touch rooms/, the auction flow, the existing shop tabs, the leaderboard, the owner panel or the entry screen.
+- Keep everything Arabic RTL exactly as it is. The ONLY two English labels are the two screen names he asked for: "Your Team" and "Ultimate" (shown as-is, in Latin letters, next to their Arabic subtitle).
+- Reuse what already exists in the app instead of writing new versions: the player arrays (ALL_PLAYERS = PLAYERS + EXTRA_PLAYERS, ALL_MANAGERS), the fine position vocabulary (POS_AR, POS_ORDER, LINE), renderChip(), the pitch/formation renderer, nameFor() for Arabic/English names, buildCatalog() and the shopConfig reading, the seeded match simulation (mulberry32 / simulateMatch / runTournament), the Arabic search normalisation, the coin display, and the owner panel shell.
+- Everything must stay mobile-first and readable in both day and night mode.
+- Never claim a feature is tested. The app must fail soft: if a node is missing or a read fails, show a short Arabic message, never a blank screen or a crash.
+
+2) WHAT ALREADY EXISTS - REUSE IT, DO NOT REWRITE IT
+- Coins: players/<uid>/coins (integer), plus players/<uid>/claims/<key>, players/<uid>/lastReward, players/<uid>/inventory.
+- Shop: shopConfig/items/<id> = {kind,name,price,enabled} merged over SHOP_DEFAULTS by buildCatalog(); tabs الألقاب / الإطارات / الثيمات / VIP / أكواد.
+- Player data: ALL_PLAYERS entries are [nameAr, nameEn, positions(array of fine positions), rating, tag]. ALL_MANAGERS entries are [nameAr, nameEn, rating, "MGR"]. Ids are generated from the array index (keep using the same id scheme: "p"+index for players, "m"+index for managers, built once at startup).
+- Formations: const FORMATIONS maps a formation name to rows of fine positions, and needFor(rows) returns the count per position.
+- Match engine: the seeded simulation already used by the auction rooms. It must be used as-is so Ultimate results are identical on both phones.
+
+3) NEW FIREBASE PATHS (exact)
+squads/<uid> = {
+  formation: "4-3-3",
+  xi: { "0": "p12", "1": "p44", ... },      // slot index (string) -> player id, 11 entries when complete
+  updatedAt: 1700000000000
+}
+market/<uid>/owned/<playerId> = { price: 420, ts: 1700000000000 }   // one entry per bought player
+ultimate/queue/<uid> = { uid, name, ts, rating, formation, xi: [ {id,nameAr,nameEn,pos,rating} x11 ] }   // random matchmaking waiting list
+ultimate/codes/<CODE> = { uid, name, ts, rating, formation, xi: [ ... same shape ... ] }                  // friend challenge by code
+ultimate/matches/<matchId> = {
+  a: { uid, name, rating, formation, xi: [...] },
+  b: { uid, name, rating, formation, xi: [...] },
+  seed: 123456789,
+  createdAt: 1700000000000,
+  status: "open"
+}
+ultimate/matches/<matchId>/result = { aScore, bScore, winner: "a"|"b"|"draw", seed, events: [ ... the same event objects the room match screen already uses ... ] }
+players/<uid>/ult = { w: 0, d: 0, l: 0, pts: 0, played: 0 }   // ladder record, written by that player only
+
+4) PLAYER PRICES (market)
+Prices are DERIVED from the rating, never stored per player. Do not create 469 database nodes.
+const MARKET = { multiplier: 1, minPrice: 20 };  // read live from shopConfig/market if it exists
+function playerPrice(rating){
+  const raw = Math.pow(Math.max(0, rating - 40), 2) / 4;
+  return Math.max(MARKET.minPrice, Math.round((raw * MARKET.multiplier) / 5) * 5);
+}
+Examples at multiplier 1: 50 -> 25, 60 -> 100, 70 -> 225, 80 -> 400, 90 -> 625, 95 -> 755, 99 -> 870.
+The owner can change the multiplier and the minimum from his panel (section 8). Every price shown anywhere (market tab, buy button, owned list) must come from playerPrice(), never from a hard-coded number.
+
+5) SCREEN "YOUR TEAM" (تشكيلتي)
+Entry: a new button on the Home screen labelled "Your Team" with the Arabic subtitle "فريقك". Also reachable from the Ultimate screen when the squad is incomplete.
+Content, top to bottom:
+- The header with the player name, coins (🪙) and a back button, same style as the rest of the app.
+- The formation picker (reuse the existing bottom sheet with the mini pitch diagrams and the search box). Changing the formation is allowed at any time; players that no longer fit a slot stay owned but leave the XI (see rules below).
+- The pitch: the existing pitch renderer with the existing chips. Filled slots show renderChip(player, slotPos, ownerFrame). Empty slots show the dashed "+ <position>" placeholder exactly like the room squad sheet.
+- Under the pitch: "التقييم: NN" (average rating of the XI, rounded), "مكتمل 8/11", and the total coins spent on the squad.
+- A list "لاعيبة عندك مش في التشكيلة" of owned players who are not in the XI, each with his chip, his price and a "حطّه" button that places him in a matching empty slot (only a slot whose exact position is in that player's positions list).
+- Tapping a filled slot opens a small sheet: the player's chip, rating, position, price paid, and "شيله من التشكيلة" (removes him from the XI, he stays owned).
+Squad rules (state them in the UI):
+- A squad is exactly the 11 slots of the chosen formation, one player per slot, and a player can only fill a slot whose exact fine position is in his positions list (same rule as the auction rooms).
+- The same player can never appear twice in one squad (he has one slot).
+- The same player MAY be owned by several different users (this is a market, not a draft). Do not block that.
+- A player who is owned but not in the XI is kept in market/<uid>/owned and can be placed later.
+- Selling is NOT part of this build. Do not add it.
+Write paths: the formation goes to squads/<uid>/formation, each placement to squads/<uid>/xi/<slotIndex> = playerId (or null when removed), plus squads/<uid>/updatedAt. One update per change is fine.
+
+6) MARKET TAB INSIDE THE SHOP ("اللاعيبة")
+Add one new tab to the existing shop screen, labelled "اللاعيبة", first tab after الأكواد. Do not change the other tabs.
+- It lists ALL players (ALL_PLAYERS, 469 of them) using the same paged list and the same Arabic-friendly search box and the same fine-position filter chips as the player picker in the rooms (reuse that component, do not write a new list).
+- Each row: the chip, the name (nameFor), the fine position, the rating in gold, the league tag, the price from playerPrice(rating), and a button:
+  - "اشتري" when he does not own the player and coins >= price.
+  - "مش كفاية" (disabled) when coins < price.
+  - "عندك" (disabled) when market/<uid>/owned/<playerId> already exists.
+- Buying = ONE multi-path update from the root: players/<uid>/coins = old - price AND market/<uid>/owned/<playerId> = {price, ts}. Never allow a negative balance, never allow a double buy of the same player.
+- After a successful buy, show a short sheet: the player's chip, "اتشترى ب N 🪙", and if he fits an empty slot in the current formation offer "حطّه في التشكيلة" (one tap, writes the xi slot).
+- The tab header shows the balance and a small note: "أسعار اللاعيبة بتتحسب من التقييم، وصاحب اللعبة يقدر يعدّلها".
+- If ALL_PLAYERS is empty or the array is missing, show "اللعيبة مش متاحة" instead of crashing.
+
+7) SCREEN "ULTIMATE"
+Entry: a Home button labelled "Ultimate" with the Arabic subtitle "العب ماتشات واكسب كوينز".
+Top of the screen: your ladder record as four pills (فوز / تعادل / خسارة / نقاط), your coins, and your rank ("ترتيبك: N" or "برا الـ 50").
+Two big actions:
+A) "العب عشوائي" - random opponent from the waiting list.
+B) "العب مع صاحبك" - a friend match by code.
+Under them: "آخر ماتشاتك" - the last 10 matches you took part in, newest first, each with the opponent name, the score, W/D/L colouring and a "شوف الماتش" button that opens the existing match screen components (timeline + final summary) reading the stored events.
+Blocking rule: if your XI is not complete (fewer than 11 valid slots) both actions are disabled with "كمّل تشكيلتك الأول" and a button that opens "Your Team".
+
+7.1 MATCHMAKING - RANDOM OPPONENT (async, no server)
+1. Validate the squad, then write ultimate/queue/<myUid> = {uid, name, ts: Date.now(), rating, formation, xi: [snapshot of the 11 players as {id,nameAr,nameEn,pos,rating}]}. This is your "I am waiting" ticket.
+2. Listen to ultimate/queue while the screen is open. Ignore entries older than 10 minutes (and delete your own if it is that old). Candidates = entries with uid !== myUid.
+3. If there is at least one candidate, the PAIRING IS DONE BY THE SMALLER UID of the two (deterministic, so only one side ever creates the match): if myUid is the smaller of (myUid, oldestCandidate.uid), I create the match; otherwise I wait for the other side to create it.
+4. The creator does ONE multi-path update from the root: delete ultimate/queue/<myUid>, delete ultimate/queue/<opponentUid>, and write ultimate/matches/<matchId> with a = my snapshot, b = the opponent snapshot (read from his queue entry), seed = hash32(matchId), createdAt, status "open".
+5. Both clients then look for a match where a/uid or b/uid is their own uid and createdAt is within the last 2 minutes. If two such matches exist, the one with the SMALLER matchId is the real one and the other is ignored (never rewarded).
+6. If nothing is found within 20 seconds, delete your own queue entry and show "مفيش حد متاح دلوقتي، جرب تاني بعد شوية".
+7. Never show a fake opponent and never simulate against a bot in this build.
+
+7.2 MATCHMAKING - FRIEND BY CODE
+1. "العب مع صاحبك" generates a 5-character code from the same alphabet the rooms use (ABCDEFGHJKMNPQRSTUVWXYZ23456789, retry if it already exists) and writes ultimate/codes/<CODE> = your queue-shaped snapshot with ts.
+2. Your friend opens Ultimate > "العب مع صاحبك" > "عندي كود", types the code, and his client does ONE multi-path update: delete ultimate/codes/<CODE>, write ultimate/matches/<matchId> with a = the code owner's snapshot, b = his own snapshot, seed = hash32(matchId), status "open".
+3. Both phones then behave exactly like 7.5 below. The code owner sees "صاحبك دخل، الماتش بدأ" as soon as the match appears.
+4. A code older than 30 minutes is refused with "الكود قديم، اعمل كود جديد".
+
+7.3 SEED AND DETERMINISM
+- matchId = Date.now().toString(36) + "-" + six random characters.
+- seed = hash32(matchId), a small integer hash of the id string. Both sides derive the same seed from the id, and the simulation is already deterministic for a given seed, so both phones would compute the same score.
+- The squads used are the SNAPSHOTS stored in the match, never the live squads. Changing your team afterwards never changes a finished match.
+
+7.4 RESULT
+- A match is resolved ONCE: the first participant to open a match whose result is missing computes it and writes ultimate/matches/<matchId>/result = {aScore, bScore, winner, seed, events}. The database refuses a second write to result, and since the computation is deterministic both sides agree anyway.
+- Use the existing simulateMatch with team objects {uid, name, mgr: 75, players: xi}. If the score is level after 90 minutes, run the existing shootout function so a winner always exists; store winner "a"/"b" and also store the shootout score inside the result object so the match screen can show "ركلات ترجيح X-Y".
+- status becomes "done" in the same write (write ultimate/matches/<matchId>/status = "done" together with result if the rules allow only the result child; otherwise keep status inside the result object - the client must not depend on both).
+
+7.5 REWARDS (once per player per match)
+Rewards come from shopConfig/ultimate = {win: 40, draw: 15, loss: 5, ptsWin: 3, ptsDraw: 1, ptsLoss: 0} (defaults in code, editable by the owner). Each participant's OWN client claims his own reward once, when he sees a result for a match he played and players/<uid>/claims/ult_<matchId> does not exist:
+ONE multi-path update from the root:
+  players/<uid>/claims/ult_<matchId> = reward
+  players/<uid>/lastReward = { kind:"ult", ref: matchId, key: "ult_" + matchId, amount: reward }
+  players/<uid>/coins = oldCoins + reward
+  players/<uid>/ult = { w, d, l, pts, played } with the new values (read the old ones fresh)
+Then show a small card: "+40 🪙" with the result. If the claim already exists, only refresh the balance - never pay twice.
+
+7.6 LADDER
+Do not add .indexOn and do not add a new leaderboard node. Read players once (the app already reads it for the leaderboard), sort client-side by ult.pts descending and then by ult.w, take the top 50. Show it in a collapsible "ترتيب Ultimate" list inside the Ultimate screen with display names, points and W/D/L.
+
+8) OWNER PANEL ADDITIONS (one new tab, nothing else changes)
+Add a tab "Ultimate" next to the existing ones:
+- MARKET multiplier (number, 0.1 to 10, step 0.1) and minimum price (number, 0 to 1000) -> written to shopConfig/market = {multiplier, minPrice}.
+- Ultimate rewards: win, draw, loss (0 to 1000) and ptsWin, ptsDraw, ptsLoss (0 to 10) -> written to shopConfig/ultimate.
+- One "حفظ" that writes both nodes in one update, and a note "التعديلات بتشتغل فورا عند كل اللاعيبة".
+- The panel stays hidden behind the existing 7-tap + secret flow. Do not add a second entry point.
+
+9) FIREBASE RULES - PASTE THIS ONCE
+Open the Firebase console > Realtime Database > Rules. Put the cursor right after `"rules": {` and paste the block below (it ends with a comma on purpose). Then press Publish. Nothing else in the rules changes.
+{
+    "squads": {
+      "$uid": {
+        ".read": "auth != null",
+        ".write": "auth != null && auth.uid === $uid",
+        "formation": { ".validate": "newData.isString() && newData.val().length <= 12" },
+        "xi": { "$slot": { ".validate": "newData.isString() && newData.val().length <= 12" } },
+        "updatedAt": { ".validate": "newData.isNumber()" }
+      }
+    },
+    "market": {
+      "$uid": {
+        ".read": "auth != null",
+        ".write": "auth != null && auth.uid === $uid",
+        "owned": {
+          "$pid": {
+            ".validate": "newData.hasChildren(['price', 'ts']) && newData.child('price').isNumber() && newData.child('price').val() >= 0 && newData.child('price').val() <= 100000"
+          }
+        }
+      }
+    },
+    "ultimate": {
+      "queue": {
+        "$uid": {
+          ".read": "auth != null",
+          ".write": "auth != null && ((!data.exists() && newData.child('uid').val() === auth.uid) || (!newData.exists() && data.child('uid').val() !== auth.uid))",
+          ".validate": "newData.hasChildren(['uid', 'name', 'ts', 'rating', 'formation', 'xi'])"
+        }
+      },
+      "codes": {
+        "$code": {
+          ".read": "auth != null",
+          ".write": "auth != null && ((!data.exists() && newData.child('uid').val() === auth.uid) || (!newData.exists() && data.child('uid').val() !== auth.uid))",
+          ".validate": "newData.hasChildren(['uid', 'name', 'ts', 'rating', 'formation', 'xi'])"
+        }
+      },
+      "matches": {
+        "$mid": {
+          ".read": "auth != null",
+          ".write": "auth != null && !data.exists() && (newData.child('a/uid').val() === auth.uid || newData.child('b/uid').val() === auth.uid)",
+          ".validate": "newData.hasChildren(['a', 'b', 'seed', 'createdAt', 'status'])",
+          "result": {
+            ".write": "auth != null && !data.exists() && (root.child('ultimate/matches/' + $mid + '/a/uid').val() === auth.uid || root.child('ultimate/matches/' + $mid + '/b/uid').val() === auth.uid)",
+            ".validate": "newData.hasChildren(['aScore', 'bScore', 'winner', 'seed']) && newData.child('aScore').isNumber() && newData.child('bScore').isNumber()"
+          }
+        }
+      }
+    },
+What this allows: a player writes only his own squad and his own market; anybody signed in can read squads and matches (needed to show opponents); a queue or code entry can be created only by its owner and deleted only by somebody else (the joiner); a match can be created once, only by one of its two participants; the result can be written once, only by a participant, and never overwritten.
+NOTE ON REWARDS: if your current rules still contain the strict `players/$uid/lastReward` validation (the one with the 'win' and 'code' branches), add this third branch inside that `.validate` string, right before its final `))`:
+|| (newData.child('kind').val() === 'ult' && newData.child('key').val() === 'ult_' + newData.child('ref').val() && (root.child('ultimate/matches/' + newData.child('ref').val() + '/a/uid').val() === auth.uid || root.child('ultimate/matches/' + newData.child('ref').val() + '/b/uid').val() === auth.uid))
+If your rules are the short auth-only version and have no lastReward validation, skip that line entirely.
+Known accepted limit, do not try to fix it in this build: without the newRoot variable the database cannot tie a coin deduction to the price in the same write, so a hand-crafted write could take an item cheaply. The app always charges the exact price; this is a friends' game and that is accepted.
+
+10) PWA - MAKE IT INSTALLABLE ON ANDROID (fixes Chrome's "This app cannot be installed")
+The site must install as a standalone app. Add these four files at the project root (the same folder as index.html) and keep the site a plain static deploy: no server, no build step, no new dependencies.
+
+1. manifest.webmanifest
+{
+  "name": "HAttrick",
+  "short_name": "HAttrick",
+  "description": "لعبة المزايدة - HAttrick",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "dir": "rtl",
+  "lang": "ar",
+  "background_color": "#080D18",
+  "theme_color": "#080D18",
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
+
+2. icon-192.png and icon-512.png
+Generated from the EXISTING logo that is already in the app (the base64 value in LOGO_SRC). Do not draw or invent a new mark. Decode that image and export two square PNGs, 192x192 and 512x512, on the app navy #080D18 with about 10% padding around the artwork so the maskable crop never cuts the crown. If you cannot write binary files here, say so plainly and tell the user exactly which two files to drop into the repo root, using these same file names and paths.
+
+3. sw.js (service worker at the root scope)
+const CACHE = "hattrick-v1";
+const SHELL = ["/", "/index.html", "/manifest.webmanifest", "/icon-192.png", "/icon-512.png"];
+self.addEventListener("install", e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });
+self.addEventListener("activate", e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
+self.addEventListener("fetch", e => {
+  const req = e.request, url = new URL(req.url);
+  if (req.method !== "GET") return;                 // never touch writes
+  if (url.origin !== location.origin) return;       // never touch Firebase, Google or any CDN
+  if (req.mode === "navigate") {                    // HTML: network first, cache only as offline fallback
+    e.respondWith(fetch(req).then(r => { const copy = r.clone(); caches.open(CACHE).then(c => c.put("/index.html", copy)); return r; }).catch(() => caches.match("/index.html")));
+    return;
+  }
+  e.respondWith(caches.match(req).then(hit => hit || fetch(req)));
+});
+Rules for the worker: never cache or intercept anything from firebaseio.com, googleapis.com, gstatic.com or any cross-origin URL; never cache non-GET requests; always try the network first for a page navigation so a new deploy shows up immediately; bump the cache name (hattrick-v1 -> hattrick-v2) whenever index.html changes, otherwise phones keep an old build forever.
+
+4. In index.html
+<head>: <link rel="manifest" href="/manifest.webmanifest">, <meta name="theme-color" content="#080D18">, <link rel="apple-touch-icon" href="/icon-192.png">, <meta name="apple-mobile-web-app-capable" content="yes">, <meta name="mobile-web-app-capable" content="yes">.
+End of the script, inside try/catch and never blocking the app: if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js", { scope: "/" });
+
+Why Chrome refused before: there was no web app manifest, no 192x192 and 512x512 icons and no service worker. All three are required before the "Install app" prompt appears.
+Deployment note: Vercel serves these as static files with no configuration. Do not add a build step, do not move index.html into a subfolder, and keep the file names exactly as written so the manifest paths and the worker scope stay valid.
+
+11) UI / LANGUAGE / LOOK
+- Both new screens use the existing design tokens (navy surfaces, green pitch, gold buttons, chips). No new colours, no images, no mascots.
+- Arabic RTL everywhere. The two screen names stay Latin: "Your Team" and "Ultimate", each with its Arabic subtitle under it.
+- Names come from nameFor() so the EN/ع toggle keeps working; prices always show as "N 🪙"; ratings always gold.
+- Empty states: "مفيش لاعيبة عندك لسه - اشتري من المتجر", "مفيش ماتشات لسه", "مفيش حد متاح دلوقتي".
+- Every button that writes shows a disabled state while the write is in flight, and a short Arabic error if the write is refused ("مش عارف أحفظ، جرب تاني").
+
+12) CHECKS TO RUN AFTER THE BUILD (do these yourself and fix what fails)
+1. The app still opens, the entry screen still works, and creating + joining an auction room on two phones still works exactly as before.
+2. "Your Team" opens from Home, the formation picker changes the shape, an empty slot shows "+ <position>", and placing a player writes squads/<uid>/xi/<slot>.
+3. The shop still shows its old tabs unchanged, and the new "اللاعيبة" tab lists all 469 players with prices that match playerPrice(rating).
+4. Buying a player deducts exactly his price, adds market/<uid>/owned/<pid>, and the same player cannot be bought twice.
+5. "العب عشوائي" with two phones signed in as two different users pairs them into one match, and both phones show the same score.
+6. "العب مع صاحبك" with a 5-character code produces a match on both phones with the same score.
+7. The reward is paid exactly once per player per match (reload the app and confirm the balance did not change again).
+8. A player with an incomplete XI is blocked with "كمّل تشكيلتك الأول".
+9. Day mode and night mode are readable on both new screens, and the EN/ع name toggle works in the market list and on the pitch.
+10. Chrome on Android offers "Install app" (تثبيت التطبيق), the installed app opens standalone with the logo icon and no browser bar, and opening it once with the network off still shows the app shell.
+11. After a new deploy, a normal reload picks up the new build (no stale app stuck in the cache) and Firebase reads and writes still work inside the installed app.
+
+13) WHAT IS NOT TESTED
+This file describes changes that have not been run. The matchmaking races (two players pairing with the same third player) are handled by the smaller-uid rule and the smaller-matchId rule, but they have not been exercised against real concurrent traffic. Nothing here promises real-time synchronous gameplay: matches are asynchronous, resolved by a deterministic simulation from the stored squads.
