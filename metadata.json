@@ -1,0 +1,6 @@
+{
+  "name": "HAttrick",
+  "description": "HAttrick - لعبة المزايدة: مزاد لاعبي كرة القدم أونلاين",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
